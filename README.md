@@ -32,6 +32,7 @@ The terminal in the demo above is using the [Rigel theme](https://rigel.netlify.
       - [Scoop installer](#scoop-installer)
     - [Manual](#manual)
   - [Connecting to Spotify’s API](#connecting-to-spotifys-api)
+  - [Changing Spotify's Account](#changing-spotifys-account)
   - [Usage](#usage)
 - [Configuration](#configuration)
   - [Limitations](#limitations)
@@ -182,6 +183,15 @@ But here they are again:
 And now you are ready to use the `spotify-tui` 🎉
 
 You can edit the config at anytime at `${HOME}/.config/spotify-tui/client.yml`. (for snap `${HOME}/snap/spt/current/.config/spotify-tui/client.yml`)
+
+## Changing Spotify's account
+
+Spotify-tui stores some files that are needed in the authentication and API requests, in case that you want to change your Spotify account used in spotify-tui, remove the following files:
+
++ `${HOME}/.config/spotify-tui/client.yml`
++ `${HOME}/.config/spotify-tui/.spotify_token_cache.json`
+
+Then follow the steps listed in the previous section. You will also need to switch the account in your preferred Spotify client, for more information checkout [Limitations](#limitations)
 
 ## Usage
 
