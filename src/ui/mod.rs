@@ -368,6 +368,7 @@ where
   }
 }
 
+#[allow(deprecated)] // Spotify may not send the publisher
 pub fn draw_search_results<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
 where
   B: Backend,
@@ -397,6 +398,7 @@ where
         context.item.and_then(|item| match item {
           PlayableItem::Track(track) => track.id.map(|id| id.id().to_string()),
           PlayableItem::Episode(episode) => Some(episode.id.id().to_string()),
+          PlayableItem::Unknown(_) => None,
         })
       })
       .unwrap_or_else(|| "".to_string());
@@ -595,6 +597,7 @@ where
   )
 }
 
+#[allow(deprecated)] // Spotify may not send the publisher
 pub fn draw_podcast_table<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
 where
   B: Backend,
@@ -1007,6 +1010,7 @@ where
           episode.name.to_owned(),
           episode.duration.num_milliseconds() as u32,
         ),
+        PlayableItem::Unknown(_) => return,
       };
 
       let track_name = if app.liked_song_ids_set.contains(item_id.as_str()) {
@@ -1018,6 +1022,7 @@ where
       let play_bar_text = match track_item {
         PlayableItem::Track(track) => create_artist_string(&track.artists),
         PlayableItem::Episode(episode) => format!("{} - {}", episode.name, episode.show.name),
+        PlayableItem::Unknown(_) => return,
       };
 
       let lines = Text::from(Span::styled(
@@ -1424,6 +1429,7 @@ where
   };
 }
 
+#[allow(deprecated)] // Spotify may not send the publisher
 pub fn draw_show_episodes<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
 where
   B: Backend,
@@ -1782,6 +1788,7 @@ fn draw_table<B>(
           .unwrap_or(false)
       }),
       PlayableItem::Episode(episode) => items.iter().position(|item| episode.id.id() == item.id),
+      PlayableItem::Unknown(_) => None,
     })
   });
 

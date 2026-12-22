@@ -22,6 +22,7 @@ pub fn handler(key: Key, app: &mut App) {
             app.dispatch(IoEvent::ToggleSaveTrack(track_id));
           }
         }
+        PlayableItem::Unknown(_) => {}
       };
     };
   }

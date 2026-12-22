@@ -449,6 +449,7 @@ impl App {
       let duration_ms = match item {
         PlayableItem::Track(track) => track.duration,
         PlayableItem::Episode(episode) => episode.duration,
+        PlayableItem::Unknown(_) => return,
       }
       .num_milliseconds() as u32;
 
@@ -504,6 +505,7 @@ impl App {
       let duration_ms = match item {
         PlayableItem::Track(track) => track.duration,
         PlayableItem::Episode(episode) => episode.duration,
+        PlayableItem::Unknown(_) => return,
       }
       .num_milliseconds() as u32;
 
@@ -523,6 +525,7 @@ impl App {
       let duration_ms = match item {
         PlayableItem::Track(track) => track.duration,
         PlayableItem::Episode(episode) => episode.duration,
+        PlayableItem::Unknown(_) => return,
       }
       .num_milliseconds() as u32;
 
@@ -709,6 +712,7 @@ impl App {
             self.handle_error(anyhow!("failed to set clipboard content: {}", e));
           }
         }
+        PlayableItem::Unknown(_) => {}
       }
     }
   }
@@ -745,6 +749,7 @@ impl App {
             self.handle_error(anyhow!("failed to set clipboard content: {}", e));
           }
         }
+        PlayableItem::Unknown(_) => {}
       }
     }
   }
@@ -986,9 +991,13 @@ impl App {
       }
       ActiveBlock::ArtistBlock => {
         if let Some(artist) = &self.artist {
-          let selected_artis = &artist.related_artists[artist.selected_related_artist_index];
-          let artist_id = selected_artis.id.clone();
-          self.dispatch(IoEvent::UserUnfollowArtists(vec![artist_id]));
+          if let Some(selected_artis) = artist
+            .related_artists
+            .get(artist.selected_related_artist_index)
+          {
+            let artist_id = selected_artis.id.clone();
+            self.dispatch(IoEvent::UserUnfollowArtists(vec![artist_id]));
+          }
         }
       }
       _ => (),
@@ -1008,9 +1017,13 @@ impl App {
       }
       ActiveBlock::ArtistBlock => {
         if let Some(artist) = &self.artist {
-          let selected_artis = &artist.related_artists[artist.selected_related_artist_index];
-          let artist_id = selected_artis.id.clone();
-          self.dispatch(IoEvent::UserFollowArtists(vec![artist_id]));
+          if let Some(selected_artis) = artist
+            .related_artists
+            .get(artist.selected_related_artist_index)
+          {
+            let artist_id = selected_artis.id.clone();
+            self.dispatch(IoEvent::UserFollowArtists(vec![artist_id]));
+          }
         }
       }
       _ => (),
@@ -1026,8 +1039,7 @@ impl App {
     {
       let selected_playlist: &SimplifiedPlaylist = &playlists.items[selected_index];
       let selected_id = selected_playlist.id.clone();
-      let selected_public = selected_playlist.public;
-      self.dispatch(IoEvent::UserFollowPlaylist(selected_id, selected_public));
+      self.dispatch(IoEvent::UserFollowPlaylist(selected_id));
     }
   }
 
@@ -1157,7 +1169,7 @@ impl App {
             self.push_navigation_stack(RouteId::Analysis, ActiveBlock::Analysis);
           }
         }
-        PlayableItem::Episode(_episode) => {
+        PlayableItem::Episode(_) | PlayableItem::Unknown(_) => {
           // No audio analysis available for podcast uris, so just default to the empty analysis
           // view to avoid a 400 error code
           self.push_navigation_stack(RouteId::Analysis, ActiveBlock::Analysis);
@@ -1181,6 +1193,8 @@ impl App {
     ));
   }
 
+  // Spotify no longer sends the country to every app
+  #[allow(deprecated)]
   pub fn get_user_country(&self) -> Option<Country> {
     self.user.as_ref().and_then(|user| user.country)
   }

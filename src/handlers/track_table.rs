@@ -164,7 +164,7 @@ fn play_random_song(app: &mut App) {
             {
               (
                 Some(selected_playlist.id.uri()),
-                Some(selected_playlist.tracks.total),
+                Some(selected_playlist.items.total),
               )
             } else {
               (None, None)
@@ -177,7 +177,7 @@ fn play_random_song(app: &mut App) {
           app.dispatch(IoEvent::StartPlayback(
             context_uri,
             None,
-            Some(thread_rng().gen_range(0..num_tracks as usize)),
+            Some(thread_rng().gen_range(0..num_tracks.max(1) as usize)),
           ));
         }
       }
@@ -205,7 +205,7 @@ fn play_random_song(app: &mut App) {
             {
               (
                 Some(selected_playlist.id.uri()),
-                Some(selected_playlist.tracks.total),
+                Some(selected_playlist.items.total),
               )
             } else {
               (None, None)
@@ -217,7 +217,7 @@ fn play_random_song(app: &mut App) {
           app.dispatch(IoEvent::StartPlayback(
             context_uri,
             None,
-            Some(thread_rng().gen_range(0..num_tracks as usize)),
+            Some(thread_rng().gen_range(0..num_tracks.max(1) as usize)),
           ))
         }
       }
@@ -228,12 +228,12 @@ fn play_random_song(app: &mut App) {
           .get_results(Some(0))
           .and_then(|playlist| playlist.items.get(app.made_for_you_index))
         {
-          let num_tracks = playlist.tracks.total as usize;
+          let num_tracks = playlist.items.total as usize;
           let uri = Some(playlist.id.uri());
           app.dispatch(IoEvent::StartPlayback(
             uri,
             None,
-            Some(thread_rng().gen_range(0..num_tracks)),
+            Some(thread_rng().gen_range(0..num_tracks.max(1))),
           ))
         };
       }
@@ -271,7 +271,7 @@ fn jump_to_end(app: &mut App) {
           (&app.playlists, &app.selected_playlist_index)
         {
           if let Some(selected_playlist) = playlists.items.get(selected_playlist_index.to_owned()) {
-            let total_tracks = selected_playlist.tracks.total;
+            let total_tracks = selected_playlist.items.total;
 
             if app.large_search_limit < total_tracks {
               app.playlist_offset = total_tracks - (total_tracks % app.large_search_limit);

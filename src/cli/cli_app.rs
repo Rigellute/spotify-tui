@@ -80,6 +80,9 @@ impl<'a> CliApp<'a> {
           "https://open.spotify.com/episode/{}",
           episode.id.id()
         )),
+        PlayableItem::Unknown(_) => Err(anyhow!(
+          "failed to generate a shareable url for the current song"
+        )),
       }
     } else {
       Err(anyhow!(
@@ -109,6 +112,9 @@ impl<'a> CliApp<'a> {
         PlayableItem::Episode(episode) => Ok(format!(
           "https://open.spotify.com/show/{}",
           episode.show.id.id()
+        )),
+        PlayableItem::Unknown(_) => Err(anyhow!(
+          "failed to generate a shareable url for the current song"
         )),
       }
     } else {
@@ -307,6 +313,7 @@ impl<'a> CliApp<'a> {
         let duration = match item {
           PlayableItem::Track(track) => track.duration,
           PlayableItem::Episode(episode) => episode.duration,
+          PlayableItem::Unknown(_) => return Err(anyhow!("no context available")),
         };
 
         (
@@ -368,6 +375,7 @@ impl<'a> CliApp<'a> {
           Some(i) => match i {
             PlayableItem::Track(t) => t.id.ok_or_else(|| anyhow!("item has no id")),
             PlayableItem::Episode(_) => Err(anyhow!("saving episodes not yet implemented")),
+            PlayableItem::Unknown(_) => Err(anyhow!("item has no id")),
           },
           None => Err(anyhow!("no item playing")),
         }?;
@@ -463,6 +471,7 @@ impl<'a> CliApp<'a> {
         )));
         hs
       }
+      PlayableItem::Unknown(_) => return Err(anyhow!("no track playing")),
     };
 
     hs.push(Format::Device(context.device.name));
@@ -487,9 +496,15 @@ impl<'a> CliApp<'a> {
             return;
           }
         };
-        match self.net.spotify.playlist(playlist_id, None, None).await {
+        // Only the total is needed
+        match self
+          .net
+          .spotify
+          .playlist_items_manual(playlist_id, None, None, Some(1), None)
+          .await
+        {
           Ok(p) => {
-            let num = p.tracks.total;
+            let num = p.total.max(1);
             Some(thread_rng().gen_range(0..num) as usize)
           }
           Err(e) => {

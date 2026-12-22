@@ -166,6 +166,7 @@ pub fn join_artists(a: Vec<SimplifiedArtist>) -> String {
 
 impl Format {
   // Extract important information from types
+  #[allow(deprecated)] // Spotify may not send the publisher
   pub fn from_type(t: FormatType) -> Vec<Self> {
     match t {
       FormatType::Album(a) => {

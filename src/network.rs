@@ -14,8 +14,7 @@ use rspotify::{
     album::SimplifiedAlbum,
     artist::FullArtist,
     enums::{AdditionalType, AlbumType, Country, Market, RepeatState, SearchType},
-    error::ApiError,
-    idtypes::{AlbumId, ArtistId, Id, PlayableId, PlaylistId, ShowId, TrackId},
+    idtypes::{AlbumId, ArtistId, Id, LibraryId, PlayableId, PlaylistId, ShowId, TrackId},
     page::Page,
     playlist::{PlaylistItem, SimplifiedPlaylist},
     recommend::Recommendations,
@@ -24,15 +23,21 @@ use rspotify::{
     track::FullTrack,
     PlayableItem,
   },
-  AuthCodeSpotify, ClientError, Token,
+  AuthCodeSpotify, ClientError, ClientResult, Token,
 };
-use serde_json::{json, Map};
+use serde_json::{json, Map, Value};
 use std::{
+  cmp::min,
+  collections::HashMap,
   sync::Arc,
   time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::Mutex;
-use tokio::try_join;
+use tokio::{join, try_join};
+
+// The most that Spotify accepts for each request
+const MAX_SEARCH_LIMIT: u32 = 10;
+const MAX_LIBRARY_URIS: usize = 40;
 
 #[derive(Debug)]
 pub enum IoEvent {
@@ -68,7 +73,7 @@ pub enum IoEvent {
   CurrentUserSavedAlbumAdd(AlbumId<'static>),
   UserUnfollowArtists(Vec<ArtistId<'static>>),
   UserFollowArtists(Vec<ArtistId<'static>>),
-  UserFollowPlaylist(PlaylistId<'static>, Option<bool>),
+  UserFollowPlaylist(PlaylistId<'static>),
   UserUnfollowPlaylist(PlaylistId<'static>),
   MadeForYouSearchAndAdd(String, Option<Country>),
   GetAudioAnalysis(TrackId<'static>),
@@ -144,18 +149,27 @@ async fn get_api_error(e: ClientError) -> anyhow::Error {
       ),
       None => anyhow!("Exceeded API request limit"),
     },
-    _ => match response.json::<ApiError>().await {
-      Ok(ApiError::Regular { status, message }) => {
-        anyhow!("Spotify API error code {}: {}", status, message)
+    _ => {
+      let body = response.json::<Value>().await.unwrap_or_default();
+      match body["error"]["message"].as_str() {
+        Some(message) => anyhow!("Spotify API error code {}: {}", status, message),
+        None => anyhow!("Spotify API reported error code {}", status),
       }
-      Ok(ApiError::Player {
-        status,
-        message,
-        reason,
-      }) => anyhow!("Spotify API error code {} {}: {}", status, reason, message),
-      Err(_) => anyhow!("Spotify API reported error code {}", status),
-    },
+    }
   }
+}
+
+/// Parse a page of playlists. Spotify may leave out `items` for the playlists of other users, and
+/// rspotify panics without it.
+fn parse_playlists(mut page: Value) -> ClientResult<Page<SimplifiedPlaylist>> {
+  if let Some(playlists) = page["items"].as_array_mut() {
+    for playlist in playlists.iter_mut().filter(|playlist| playlist.is_object()) {
+      if playlist["items"].is_null() && playlist["tracks"].is_null() {
+        playlist["items"] = json!({ "href": "", "total": 0 });
+      }
+    }
+  }
+  Ok(serde_json::from_value(page)?)
 }
 
 #[derive(Clone)]
@@ -271,8 +285,8 @@ impl<'a> Network<'a> {
       IoEvent::UserFollowArtists(artist_ids) => {
         self.user_follow_artists(artist_ids).await;
       }
-      IoEvent::UserFollowPlaylist(playlist_id, is_public) => {
-        self.user_follow_playlist(playlist_id, is_public).await;
+      IoEvent::UserFollowPlaylist(playlist_id) => {
+        self.user_follow_playlist(playlist_id).await;
       }
       IoEvent::UserUnfollowPlaylist(playlist_id) => {
         self.user_unfollow_playlist(playlist_id).await;
@@ -357,6 +371,35 @@ impl<'a> Network<'a> {
     app.handle_error(e);
   }
 
+  async fn library_contains(&self, ids: Vec<LibraryId<'static>>) -> ClientResult<Vec<bool>> {
+    let mut is_saved_vec = vec![];
+    for ids in ids.chunks(MAX_LIBRARY_URIS) {
+      is_saved_vec.extend(self.spotify.library_contains(ids.to_vec()).await?);
+    }
+    Ok(is_saved_vec)
+  }
+
+  async fn search_playlists(
+    &self,
+    search_term: &str,
+    market: Option<Market>,
+    limit: u32,
+  ) -> ClientResult<Page<SimplifiedPlaylist>> {
+    let limit = min(limit, MAX_SEARCH_LIMIT).to_string();
+    let mut params = HashMap::new();
+    params.insert("q", search_term);
+    params.insert("type", SearchType::Playlist.into());
+    params.insert("limit", &limit);
+    params.insert("offset", "0");
+    if let Some(market) = market {
+      params.insert("market", market.into());
+    }
+
+    let response = self.spotify.api_get("search", &params).await?;
+    let mut result: Value = serde_json::from_str(&response)?;
+    parse_playlists(result["playlists"].take())
+  }
+
   async fn get_user(&mut self) {
     match self.spotify.current_user().await {
       Ok(user) => {
@@ -391,7 +434,10 @@ impl<'a> Network<'a> {
       .await;
 
     match context {
-      Ok(Some(c)) => {
+      Ok(Some(mut c)) => {
+        // Items that rspotify can't parse are shown as nothing playing
+        c.item = c.item.filter(|item| !item.is_unknown());
+
         let mut app = self.app.lock().await;
         app.current_playback_context = Some(c.clone());
         app.instant_since_last_current_playback_poll = Instant::now();
@@ -404,6 +450,7 @@ impl<'a> Network<'a> {
               };
             }
             PlayableItem::Episode(_episode) => { /*should map this to following the podcast show*/ }
+            PlayableItem::Unknown(_) => {}
           }
         };
       }
@@ -423,8 +470,7 @@ impl<'a> Network<'a> {
 
   async fn current_user_saved_tracks_contains(&mut self, ids: Vec<TrackId<'static>>) {
     match self
-      .spotify
-      .current_user_saved_tracks_contains(ids.clone())
+      .library_contains(ids.iter().cloned().map(LibraryId::Track).collect())
       .await
     {
       Ok(is_saved_vec) => {
@@ -475,7 +521,7 @@ impl<'a> Network<'a> {
           .items
           .clone()
           .into_iter()
-          .filter_map(|item| match item.track {
+          .filter_map(|item| match item.item {
             Some(PlayableItem::Track(track)) => Some(track),
             _ => None,
           })
@@ -551,8 +597,7 @@ impl<'a> Network<'a> {
 
   async fn current_user_saved_shows_contains(&mut self, show_ids: Vec<ShowId<'static>>) {
     if let Ok(are_followed) = self
-      .spotify
-      .check_users_saved_shows(show_ids.to_owned())
+      .library_contains(show_ids.iter().cloned().map(LibraryId::Show).collect())
       .await
     {
       let mut app = self.app.lock().await;
@@ -634,12 +679,13 @@ impl<'a> Network<'a> {
 
   async fn get_search_results(&mut self, search_term: String, country: Option<Country>) {
     let market = country.map(Market::Country);
+    let limit = min(self.small_search_limit, MAX_SEARCH_LIMIT);
     let search_track = self.spotify.search(
       &search_term,
       SearchType::Track,
       market,
       None,
-      Some(self.small_search_limit),
+      Some(limit),
       Some(0),
     );
 
@@ -648,7 +694,7 @@ impl<'a> Network<'a> {
       SearchType::Artist,
       market,
       None,
-      Some(self.small_search_limit),
+      Some(limit),
       Some(0),
     );
 
@@ -657,25 +703,18 @@ impl<'a> Network<'a> {
       SearchType::Album,
       market,
       None,
-      Some(self.small_search_limit),
+      Some(limit),
       Some(0),
     );
 
-    let search_playlist = self.spotify.search(
-      &search_term,
-      SearchType::Playlist,
-      market,
-      None,
-      Some(self.small_search_limit),
-      Some(0),
-    );
+    let search_playlist = self.search_playlists(&search_term, market, limit);
 
     let search_show = self.spotify.search(
       &search_term,
       SearchType::Show,
       market,
       None,
-      Some(self.small_search_limit),
+      Some(limit),
       Some(0),
     );
 
@@ -691,7 +730,7 @@ impl<'a> Network<'a> {
         SearchResult::Tracks(track_results),
         SearchResult::Artists(artist_results),
         SearchResult::Albums(album_results),
-        SearchResult::Playlists(playlist_results),
+        playlist_results,
         SearchResult::Shows(show_results),
       )) => {
         let mut app = self.app.lock().await;
@@ -948,6 +987,7 @@ impl<'a> Network<'a> {
     };
   }
 
+  #[allow(deprecated)] // Top tracks and related artists
   async fn get_artist(
     &mut self,
     artist_id: ArtistId<'static>,
@@ -977,8 +1017,10 @@ impl<'a> Network<'a> {
     );
     let related_artist = self.spotify.artist_related_artists(artist_id.as_ref());
 
-    if let Ok((albums, top_tracks, related_artist)) = try_join!(albums, top_tracks, related_artist)
-    {
+    // Spotify doesn't offer every endpoint to every app, so show the parts that did load
+    let (albums, top_tracks, related_artist) = join!(albums, top_tracks, related_artist);
+    if albums.is_ok() || top_tracks.is_ok() || related_artist.is_ok() {
+      let albums = albums.unwrap_or_default();
       let mut app = self.app.lock().await;
 
       app.dispatch(IoEvent::CurrentUserSavedAlbumsContains(
@@ -992,8 +1034,8 @@ impl<'a> Network<'a> {
       app.artist = Some(Artist {
         artist_name,
         albums,
-        related_artists: related_artist,
-        top_tracks,
+        related_artists: related_artist.unwrap_or_default(),
+        top_tracks: top_tracks.unwrap_or_default(),
         selected_album_index: 0,
         selected_related_artist_index: 0,
         selected_top_track_index: 0,
@@ -1090,6 +1132,7 @@ impl<'a> Network<'a> {
     }
   }
 
+  #[allow(deprecated)] // Several tracks
   async fn extract_recommended_tracks(
     &mut self,
     recommendations: &Recommendations,
@@ -1123,14 +1166,14 @@ impl<'a> Network<'a> {
   async fn toggle_save_track(&mut self, track_id: TrackId<'static>) {
     match self
       .spotify
-      .current_user_saved_tracks_contains([track_id.clone()])
+      .library_contains([LibraryId::Track(track_id.clone())])
       .await
     {
       Ok(saved) => {
         if saved.first() == Some(&true) {
           match self
             .spotify
-            .current_user_saved_tracks_delete([track_id.clone()])
+            .library_remove([LibraryId::Track(track_id.clone())])
             .await
           {
             Ok(()) => {
@@ -1144,7 +1187,7 @@ impl<'a> Network<'a> {
         } else {
           match self
             .spotify
-            .current_user_saved_tracks_add([track_id.clone()])
+            .library_add([LibraryId::Track(track_id.clone())])
             .await
           {
             Ok(()) => {
@@ -1186,8 +1229,7 @@ impl<'a> Network<'a> {
 
   async fn user_artist_check_follow(&mut self, artist_ids: Vec<ArtistId<'static>>) {
     if let Ok(are_followed) = self
-      .spotify
-      .user_artist_check_follow(artist_ids.clone())
+      .library_contains(artist_ids.iter().cloned().map(LibraryId::Artist).collect())
       .await
     {
       let mut app = self.app.lock().await;
@@ -1222,8 +1264,7 @@ impl<'a> Network<'a> {
 
   async fn current_user_saved_albums_contains(&mut self, album_ids: Vec<AlbumId<'static>>) {
     if let Ok(are_followed) = self
-      .spotify
-      .current_user_saved_albums_contains(album_ids.clone())
+      .library_contains(album_ids.iter().cloned().map(LibraryId::Album).collect())
       .await
     {
       let mut app = self.app.lock().await;
@@ -1240,7 +1281,7 @@ impl<'a> Network<'a> {
   pub async fn current_user_saved_album_delete(&mut self, album_id: AlbumId<'static>) {
     match self
       .spotify
-      .current_user_saved_albums_delete([album_id.to_owned()])
+      .library_remove([LibraryId::Album(album_id.to_owned())])
       .await
     {
       Ok(_) => {
@@ -1257,7 +1298,7 @@ impl<'a> Network<'a> {
   async fn current_user_saved_album_add(&mut self, album_id: AlbumId<'static>) {
     match self
       .spotify
-      .current_user_saved_albums_add([album_id.to_owned()])
+      .library_add([LibraryId::Album(album_id.to_owned())])
       .await
     {
       Ok(_) => {
@@ -1271,7 +1312,7 @@ impl<'a> Network<'a> {
   async fn current_user_saved_shows_delete(&mut self, show_id: ShowId<'static>) {
     match self
       .spotify
-      .remove_users_saved_shows(vec![show_id.to_owned()], None)
+      .library_remove([LibraryId::Show(show_id.to_owned())])
       .await
     {
       Ok(_) => {
@@ -1286,7 +1327,11 @@ impl<'a> Network<'a> {
   }
 
   async fn current_user_saved_shows_add(&mut self, show_id: ShowId<'static>) {
-    match self.spotify.save_shows(vec![show_id.to_owned()]).await {
+    match self
+      .spotify
+      .library_add([LibraryId::Show(show_id.to_owned())])
+      .await
+    {
       Ok(_) => {
         self.get_current_user_saved_shows(None).await;
         let mut app = self.app.lock().await;
@@ -1299,7 +1344,11 @@ impl<'a> Network<'a> {
   }
 
   async fn user_unfollow_artists(&mut self, artist_ids: Vec<ArtistId<'static>>) {
-    match self.spotify.user_unfollow_artists(artist_ids.clone()).await {
+    match self
+      .spotify
+      .library_remove(artist_ids.clone().into_iter().map(LibraryId::Artist))
+      .await
+    {
       Ok(_) => {
         self.get_followed_artists(None).await;
         let mut app = self.app.lock().await;
@@ -1314,7 +1363,11 @@ impl<'a> Network<'a> {
   }
 
   async fn user_follow_artists(&mut self, artist_ids: Vec<ArtistId<'static>>) {
-    match self.spotify.user_follow_artists(artist_ids.clone()).await {
+    match self
+      .spotify
+      .library_add(artist_ids.clone().into_iter().map(LibraryId::Artist))
+      .await
+    {
       Ok(_) => {
         self.get_followed_artists(None).await;
         let mut app = self.app.lock().await;
@@ -1328,14 +1381,10 @@ impl<'a> Network<'a> {
     }
   }
 
-  async fn user_follow_playlist(
-    &mut self,
-    playlist_id: PlaylistId<'static>,
-    is_public: Option<bool>,
-  ) {
+  async fn user_follow_playlist(&mut self, playlist_id: PlaylistId<'static>) {
     match self
       .spotify
-      .playlist_follow(playlist_id, Some(is_public.unwrap_or(true)))
+      .library_add([LibraryId::Playlist(playlist_id)])
       .await
     {
       Ok(_) => {
@@ -1348,7 +1397,11 @@ impl<'a> Network<'a> {
   }
 
   async fn user_unfollow_playlist(&mut self, playlist_id: PlaylistId<'static>) {
-    match self.spotify.playlist_unfollow(playlist_id).await {
+    match self
+      .spotify
+      .library_remove([LibraryId::Playlist(playlist_id)])
+      .await
+    {
       Ok(_) => {
         self.get_current_user_playlists().await;
       }
@@ -1362,18 +1415,14 @@ impl<'a> Network<'a> {
     const SPOTIFY_ID: &str = "spotify";
 
     match self
-      .spotify
-      .search(
+      .search_playlists(
         &search_string,
-        SearchType::Playlist,
         country.map(Market::Country),
-        None,
-        Some(self.large_search_limit),
-        Some(0),
+        self.large_search_limit,
       )
       .await
     {
-      Ok(SearchResult::Playlists(mut search_playlists)) => {
+      Ok(mut search_playlists) => {
         let mut filtered_playlists = search_playlists
           .items
           .iter()
@@ -1401,10 +1450,10 @@ impl<'a> Network<'a> {
       Err(e) => {
         self.handle_error(anyhow!(e)).await;
       }
-      _ => {}
     }
   }
 
+  #[allow(deprecated)]
   async fn get_audio_analysis(&mut self, track_id: TrackId<'static>) {
     match self.spotify.track_analysis(track_id).await {
       Ok(result) => {
@@ -1418,10 +1467,13 @@ impl<'a> Network<'a> {
   }
 
   async fn get_current_user_playlists(&mut self) {
+    let limit = self.large_search_limit.to_string();
+    let params = vec![("limit", limit.as_str())].into_iter().collect();
     let playlists = self
       .spotify
-      .current_user_playlists_manual(Some(self.large_search_limit), None)
-      .await;
+      .api_get("me/playlists", &params)
+      .await
+      .and_then(|response| parse_playlists(serde_json::from_str(&response)?));
 
     match playlists {
       Ok(p) => {
@@ -1695,7 +1747,7 @@ mod tests {
         IoEvent::Repeat(RepeatState::Off),
         IoEvent::Shuffle(false),
         IoEvent::CurrentUserSavedAlbumAdd(AlbumId::from_id(ID).unwrap()),
-        IoEvent::UserFollowPlaylist(playlist_id, None),
+        IoEvent::UserFollowPlaylist(playlist_id),
       ],
       7,
       |_| ("200 OK", "".to_string()),
@@ -1710,13 +1762,12 @@ mod tests {
         "PUT /me/player/volume?volume_percent=50&device_id=device",
         "PUT /me/player/repeat?state=context&device_id=device",
         "PUT /me/player/shuffle?state=true&device_id=device",
-        "PUT /me/albums/?ids=4iV5W9uYEdYUVa79Axb7Rh",
-        "PUT /playlists/4iV5W9uYEdYUVa79Axb7Rh/followers",
+        "PUT /me/library?uris=spotify%3Aalbum%3A4iV5W9uYEdYUVa79Axb7Rh",
+        "PUT /me/library?uris=spotify%3Aplaylist%3A4iV5W9uYEdYUVa79Axb7Rh",
         // Loads the playlists again after following one
         "GET /me/playlists?limit=20",
       ]
     );
-    assert_eq!(body(&requests[5]), json!({ "public": true }));
   }
 
   #[tokio::test]
@@ -1740,7 +1791,7 @@ mod tests {
     .await;
 
     let line = first_line(&requests[0]);
-    assert!(line.starts_with("GET /playlists/4iV5W9uYEdYUVa79Axb7Rh/tracks?"));
+    assert!(line.starts_with("GET /playlists/4iV5W9uYEdYUVa79Axb7Rh/items?"));
     assert!(line.contains("limit=20"));
     assert!(line.contains("offset=20"));
     assert_eq!(app.lock().await.track_table.tracks.len(), 2);
@@ -1821,6 +1872,219 @@ mod tests {
       }
       event => panic!("unexpected event {:?}", event),
     }
+  }
+
+  // Without the fields that Spotify removed in February 2026
+  fn new_track() -> Value {
+    let mut track = track();
+    track.as_object_mut().unwrap().remove("popularity");
+    track
+  }
+
+  fn new_artist() -> Value {
+    json!({ "external_urls": {}, "href": "", "id": "artist", "images": [], "name": "artist" })
+  }
+
+  fn playlist(total_field: Option<&str>) -> Value {
+    let mut playlist = json!({
+      "collaborative": false, "external_urls": {}, "href": "", "id": ID, "images": null,
+      "name": "playlist", "public": null, "snapshot_id": "",
+      "owner": { "display_name": null, "external_urls": {}, "href": "", "id": "spotify" }
+    });
+    if let Some(field) = total_field {
+      playlist[field] = json!({ "href": "", "total": 7 });
+    }
+    playlist
+  }
+
+  #[tokio::test]
+  async fn playlist_items_with_new_fields_are_loaded() {
+    let (_, app, _io_rx) = run(
+      vec![IoEvent::GetPlaylistTracks(
+        PlaylistId::from_id(ID).unwrap(),
+        0,
+      )],
+      1,
+      |_| {
+        let items = json!([
+          { "added_at": null, "added_by": null, "is_local": false, "item": new_track() },
+          { "added_at": null, "added_by": null, "is_local": false, "item": null },
+        ]);
+        ("200 OK", page(items).to_string())
+      },
+    )
+    .await;
+    assert_eq!(app.lock().await.track_table.tracks.len(), 1);
+  }
+
+  #[tokio::test]
+  async fn playlists_without_a_total_are_loaded() {
+    let (_, app, io_rx) = run(vec![IoEvent::GetPlaylists], 1, |_| {
+      let playlists = json!([
+        playlist(Some("items")),
+        playlist(Some("tracks")),
+        playlist(None),
+        null
+      ]);
+      ("200 OK", page(playlists).to_string())
+    })
+    .await;
+
+    let mut app = app.lock().await;
+    assert_eq!(app.api_error, "");
+    let totals = app.playlists.as_ref().unwrap().items.iter();
+    assert_eq!(
+      totals
+        .map(|playlist| playlist.items.total)
+        .collect::<Vec<_>>(),
+      vec![7, 7, 0]
+    );
+
+    // Playing a random track must not panic when the total is unknown
+    app.selected_playlist_index = Some(2);
+    app.track_table.context = Some(TrackTableContext::MyPlaylists);
+    app.push_navigation_stack(RouteId::TrackTable, ActiveBlock::TrackTable);
+    crate::handlers::handle_app(crate::event::Key::Char('S'), &mut app);
+    match io_rx.try_iter().last() {
+      Some(IoEvent::StartPlayback(_, None, offset)) => assert_eq!(offset, Some(0)),
+      event => panic!("unexpected event {:?}", event),
+    }
+  }
+
+  #[tokio::test]
+  async fn made_for_you_playlists_are_loaded() {
+    let (requests, app, _io_rx) = run(
+      vec![IoEvent::MadeForYouSearchAndAdd(
+        "playlist".to_string(),
+        None,
+      )],
+      1,
+      |_| {
+        let playlists = page(json!([playlist(None)]));
+        ("200 OK", json!({ "playlists": playlists }).to_string())
+      },
+    )
+    .await;
+
+    assert!(first_line(&requests[0]).contains("limit=10"));
+    let app = app.lock().await;
+    let playlists = app.library.made_for_you_playlists.get_results(None);
+    assert_eq!(playlists.unwrap().items.len(), 1);
+  }
+
+  #[tokio::test]
+  async fn search_limit_is_at_most_10() {
+    let (requests, _app, _io_rx) = run(
+      vec![
+        IoEvent::UpdateSearchLimits(50, 50),
+        IoEvent::GetSearchResults("a".to_string(), None),
+      ],
+      5,
+      |_| ("500 Internal Server Error", String::new()),
+    )
+    .await;
+    for request in &requests {
+      assert!(first_line(request).contains("limit=10"));
+    }
+  }
+
+  #[tokio::test]
+  async fn library_is_checked_40_items_at_a_time() {
+    let ids = (0..50)
+      .map(|i| TrackId::from_id(format!("id{}", i)).unwrap())
+      .collect::<Vec<_>>();
+    let (requests, app, _io_rx) = run(
+      vec![IoEvent::CurrentUserSavedTracksContains(ids.clone())],
+      2,
+      |request| {
+        let count = request.lines().next().unwrap().matches("track").count();
+        // Only the items of the second request are saved
+        ("200 OK", json!(vec![count == 10; count]).to_string())
+      },
+    )
+    .await;
+
+    assert!(
+      first_line(&requests[0]).starts_with("GET /me/library/contains?uris=spotify%3Atrack%3Aid0")
+    );
+    let app = app.lock().await;
+    assert_eq!(app.api_error, "");
+    assert_eq!(app.liked_song_ids_set.len(), 10);
+    assert!(app.liked_song_ids_set.contains(&ids[40]));
+  }
+
+  #[tokio::test]
+  async fn artist_page_shows_what_did_load() {
+    let event = || {
+      IoEvent::GetArtist(
+        ArtistId::from_id("artist").unwrap(),
+        "artist".to_string(),
+        None,
+      )
+    };
+    let (_, app, _io_rx) = run(vec![event()], 3, |request| {
+      if first_line(request).contains("/albums") {
+        ("200 OK", page(json!([track()["album"]])).to_string())
+      } else {
+        ("403 Forbidden", String::new())
+      }
+    })
+    .await;
+    let app = app.lock().await;
+    let artist = app.artist.as_ref().unwrap();
+    assert_eq!(artist.albums.items.len(), 1);
+    assert!(artist.top_tracks.is_empty());
+    assert!(artist.related_artists.is_empty());
+
+    let (_, app, _io_rx) = run(vec![event()], 3, |request| {
+      if first_line(request).contains("/top-tracks") {
+        ("200 OK", json!({ "tracks": [new_track()] }).to_string())
+      } else if first_line(request).contains("/related-artists") {
+        ("200 OK", json!({ "artists": [new_artist()] }).to_string())
+      } else {
+        ("403 Forbidden", String::new())
+      }
+    })
+    .await;
+    let app = app.lock().await;
+    let artist = app.artist.as_ref().unwrap();
+    assert!(artist.albums.items.is_empty());
+    assert_eq!(artist.top_tracks.len(), 1);
+    assert_eq!(artist.related_artists.len(), 1);
+  }
+
+  #[tokio::test]
+  async fn user_without_country_is_loaded() {
+    let (_, app, _io_rx) = run(vec![IoEvent::GetUser], 1, |_| {
+      let user = json!({
+        "display_name": null, "external_urls": {}, "href": "", "id": "me", "images": []
+      });
+      ("200 OK", user.to_string())
+    })
+    .await;
+    let app = app.lock().await;
+    assert!(app.user.is_some());
+    assert_eq!(app.get_user_country(), None);
+  }
+
+  #[tokio::test]
+  async fn unknown_playing_item_is_ignored() {
+    let (_, app, _io_rx) = run(vec![IoEvent::GetCurrentPlayback], 1, |_| {
+      let context = json!({
+        "device": {
+          "id": "device", "is_active": true, "is_private_session": false, "is_restricted": false,
+          "name": "device", "type": "Computer", "volume_percent": 50
+        },
+        "repeat_state": "off", "shuffle_state": false, "context": null, "timestamp": 0,
+        "progress_ms": 1000, "is_playing": true, "item": { "type": "new" },
+        "currently_playing_type": "unknown", "actions": { "disallows": {} }
+      });
+      ("200 OK", context.to_string())
+    })
+    .await;
+    let app = app.lock().await;
+    assert_eq!(app.api_error, "");
+    assert_eq!(app.current_playback_context.as_ref().unwrap().item, None);
   }
 
   #[tokio::test]

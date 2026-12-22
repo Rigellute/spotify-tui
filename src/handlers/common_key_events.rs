@@ -68,14 +68,14 @@ pub fn on_high_press_handler() -> usize {
 
 pub fn on_middle_press_handler<T>(selection_data: &[T]) -> usize {
   let mut index = selection_data.len() / 2;
-  if selection_data.len() % 2 == 0 {
+  if !selection_data.is_empty() && selection_data.len() % 2 == 0 {
     index -= 1;
   }
   index
 }
 
 pub fn on_low_press_handler<T>(selection_data: &[T]) -> usize {
-  selection_data.len() - 1
+  selection_data.len().saturating_sub(1)
 }
 
 pub fn handle_right_event(app: &mut App) {
