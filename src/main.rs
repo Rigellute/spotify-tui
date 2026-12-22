@@ -1,3 +1,22 @@
+// Style lints added to clippy after this code was written
+#![allow(
+  clippy::cast_abs_to_unsigned,
+  clippy::collapsible_match,
+  clippy::derivable_impls,
+  clippy::double_ended_iterator_last,
+  clippy::explicit_counter_loop,
+  clippy::extra_unused_lifetimes,
+  clippy::get_first,
+  clippy::implicit_saturating_sub,
+  clippy::io_other_error,
+  clippy::is_digit_ascii_radix,
+  clippy::manual_is_multiple_of,
+  clippy::needless_borrow,
+  clippy::single_match,
+  clippy::unnecessary_lazy_evaluations,
+  clippy::unwrap_or_default,
+  clippy::useless_borrows_in_formatting
+)]
 
 mod app;
 mod auth;
