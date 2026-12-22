@@ -4,6 +4,7 @@ use crate::{
   event::Key,
   network::IoEvent,
 };
+use rspotify::model::idtypes::Id;
 
 pub fn handler(key: Key, app: &mut App) {
   match key {
@@ -57,7 +58,7 @@ pub fn handler(key: Key, app: &mut App) {
       AlbumTableContext::Full => {
         if let Some(selected_album) = app.selected_album_full.clone() {
           app.dispatch(IoEvent::StartPlayback(
-            Some(selected_album.album.uri),
+            Some(selected_album.album.id.uri()),
             None,
             Some(app.saved_album_tracks_index),
           ));
@@ -66,7 +67,11 @@ pub fn handler(key: Key, app: &mut App) {
       AlbumTableContext::Simplified => {
         if let Some(selected_album_simplified) = &app.selected_album_simplified.clone() {
           app.dispatch(IoEvent::StartPlayback(
-            selected_album_simplified.album.uri.clone(),
+            selected_album_simplified
+              .album
+              .id
+              .as_ref()
+              .map(|id| id.uri()),
             None,
             Some(selected_album_simplified.selected_index),
           ));
@@ -86,7 +91,9 @@ pub fn handler(key: Key, app: &mut App) {
             .items
             .get(app.saved_album_tracks_index)
           {
-            app.dispatch(IoEvent::AddItemToQueue(track.uri.clone()));
+            if let Some(id) = track.id.clone() {
+              app.dispatch(IoEvent::AddItemToQueue(id.into()));
+            }
           }
         };
       }
@@ -97,7 +104,9 @@ pub fn handler(key: Key, app: &mut App) {
             .items
             .get(selected_album_simplified.selected_index)
           {
-            app.dispatch(IoEvent::AddItemToQueue(track.uri.clone()));
+            if let Some(id) = track.id.clone() {
+              app.dispatch(IoEvent::AddItemToQueue(id.into()));
+            }
           }
         };
       }
@@ -173,7 +182,7 @@ fn handle_recommended_tracks(app: &mut App) {
             if let Some(id) = &track.id {
               app.recommendations_context = Some(RecommendationsContext::Song);
               app.recommendations_seed = track.name.clone();
-              app.get_recommendations_for_track_id(id.to_string());
+              app.get_recommendations_for_track_id(id.clone());
             }
           }
         }
@@ -189,7 +198,7 @@ fn handle_recommended_tracks(app: &mut App) {
           if let Some(id) = &track.id {
             app.recommendations_context = Some(RecommendationsContext::Song);
             app.recommendations_seed = track.name.clone();
-            app.get_recommendations_for_track_id(id.to_string());
+            app.get_recommendations_for_track_id(id.clone());
           }
         }
       };
@@ -208,7 +217,7 @@ fn handle_save_event(app: &mut App) {
           .get(app.saved_album_tracks_index)
         {
           if let Some(track_id) = &selected_track.id {
-            app.dispatch(IoEvent::ToggleSaveTrack(track_id.to_string()));
+            app.dispatch(IoEvent::ToggleSaveTrack(track_id.clone()));
           };
         };
       };
@@ -221,7 +230,7 @@ fn handle_save_event(app: &mut App) {
           .get(selected_album_simplified.selected_index)
         {
           if let Some(track_id) = &selected_track.id {
-            app.dispatch(IoEvent::ToggleSaveTrack(track_id.to_string()));
+            app.dispatch(IoEvent::ToggleSaveTrack(track_id.clone()));
           };
         };
       };
@@ -234,7 +243,7 @@ fn handle_save_album_event(app: &mut App) {
     AlbumTableContext::Full => {
       if let Some(selected_album) = app.selected_album_full.clone() {
         let album_id = &selected_album.album.id;
-        app.dispatch(IoEvent::CurrentUserSavedAlbumAdd(album_id.to_string()));
+        app.dispatch(IoEvent::CurrentUserSavedAlbumAdd(album_id.clone()));
       };
     }
     AlbumTableContext::Simplified => {

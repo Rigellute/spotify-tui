@@ -203,7 +203,7 @@ spt playback --toggle # Plays/pauses the current playback
 spt list --liked --limit 50 # See your liked songs (50 is the max limit)
 
 # Looks for 'An even cooler song' and gives you the '{name} from {album}' of up to 30 matches
-spt search "An even cooler song" --tracks --format "%t from %b" --limit 30
+spt search "An even cooler song" --tracks --format "%t from %b" --limit 10
 ```
 
 # Configuration

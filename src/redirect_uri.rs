@@ -1,21 +1,23 @@
-use rspotify::{oauth2::SpotifyOAuth, util::request_token};
+use crate::auth::request_token;
+use rspotify::AuthCodeSpotify;
 use std::{
   io::prelude::*,
   net::{TcpListener, TcpStream},
 };
 
-pub fn redirect_uri_web_server(spotify_oauth: &mut SpotifyOAuth, port: u16) -> Result<String, ()> {
+pub fn redirect_uri_web_server(spotify: &AuthCodeSpotify, port: u16) -> Result<String, ()> {
   let listener = TcpListener::bind(format!("127.0.0.1:{}", port));
 
   match listener {
     Ok(listener) => {
-      request_token(spotify_oauth);
+      request_token(spotify);
 
       for stream in listener.incoming() {
         match stream {
           Ok(stream) => {
             if let Some(url) = handle_connection(stream) {
-              return Ok(url);
+              // The request only has the path, but the client needs a full url to parse the code
+              return Ok(format!("http://localhost:{}{}", port, url));
             }
           }
           Err(e) => {

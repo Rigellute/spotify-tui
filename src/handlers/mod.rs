@@ -25,7 +25,10 @@ mod track_table;
 use super::app::{ActiveBlock, App, ArtistBlock, RouteId, SearchResultBlock};
 use crate::event::Key;
 use crate::network::IoEvent;
-use rspotify::model::{context::CurrentlyPlaybackContext, PlayingItem};
+use anyhow::anyhow;
+use rspotify::model::{
+  context::CurrentPlaybackContext, enums::Type, idtypes::PlaylistId, PlayableItem,
+};
 
 pub use input::handler as input_handler;
 
@@ -199,10 +202,15 @@ fn handle_jump_to_context(app: &mut App) {
   if let Some(current_playback_context) = &app.current_playback_context {
     if let Some(play_context) = current_playback_context.context.clone() {
       match play_context._type {
-        rspotify::senum::Type::Album => handle_jump_to_album(app),
-        rspotify::senum::Type::Artist => handle_jump_to_artist_album(app),
-        rspotify::senum::Type::Playlist => {
-          app.dispatch(IoEvent::GetPlaylistTracks(play_context.uri, 0))
+        Type::Album => handle_jump_to_album(app),
+        Type::Artist => handle_jump_to_artist_album(app),
+        Type::Playlist => {
+          // Only use the last part, because the uri can also be `spotify:user:<id>:playlist:<id>`
+          let id = play_context.uri.rsplit(':').next().unwrap_or_default();
+          match PlaylistId::from_id(id.to_string()) {
+            Ok(playlist_id) => app.dispatch(IoEvent::GetPlaylistTracks(playlist_id, 0)),
+            Err(e) => app.handle_error(anyhow!(e)),
+          }
         }
         _ => {}
       }
@@ -211,29 +219,30 @@ fn handle_jump_to_context(app: &mut App) {
 }
 
 fn handle_jump_to_album(app: &mut App) {
-  if let Some(CurrentlyPlaybackContext {
+  if let Some(CurrentPlaybackContext {
     item: Some(item), ..
   }) = app.current_playback_context.to_owned()
   {
     match item {
-      PlayingItem::Track(track) => {
+      PlayableItem::Track(track) => {
         app.dispatch(IoEvent::GetAlbumTracks(Box::new(track.album)));
       }
-      PlayingItem::Episode(episode) => {
+      PlayableItem::Episode(episode) => {
         app.dispatch(IoEvent::GetShowEpisodes(Box::new(episode.show)));
       }
+      PlayableItem::Unknown(_) => {}
     };
   }
 }
 
 // NOTE: this only finds the first artist of the song and jumps to their albums
 fn handle_jump_to_artist_album(app: &mut App) {
-  if let Some(CurrentlyPlaybackContext {
+  if let Some(CurrentPlaybackContext {
     item: Some(item), ..
   }) = app.current_playback_context.to_owned()
   {
     match item {
-      PlayingItem::Track(track) => {
+      PlayableItem::Track(track) => {
         if let Some(artist) = track.artists.first() {
           if let Some(artist_id) = artist.id.clone() {
             app.get_artist(artist_id, artist.name.clone());
@@ -241,7 +250,7 @@ fn handle_jump_to_artist_album(app: &mut App) {
           }
         }
       }
-      PlayingItem::Episode(_episode) => {
+      PlayableItem::Episode(_) | PlayableItem::Unknown(_) => {
         // Do nothing for episode (yet!)
       }
     }

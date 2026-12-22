@@ -9,9 +9,10 @@ use super::{
   banner::BANNER,
 };
 use help::get_help_docs;
+use rspotify::model::enums::RepeatState;
+use rspotify::model::idtypes::{Id, TrackId};
 use rspotify::model::show::ResumePoint;
-use rspotify::model::PlayingItem;
-use rspotify::senum::RepeatState;
+use rspotify::model::PlayableItem;
 use tui::{
   backend::Backend,
   layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -71,6 +72,12 @@ pub struct TableHeaderItem<'a> {
 pub struct TableItem {
   id: String,
   format: Vec<String>,
+}
+
+fn get_track_id(id: &Option<TrackId<'static>>) -> String {
+  id.as_ref()
+    .map(|id| id.id().to_string())
+    .unwrap_or_default()
 }
 
 pub fn draw_help_menu<B>(f: &mut Frame<B>, app: &App)
@@ -361,6 +368,7 @@ where
   }
 }
 
+#[allow(deprecated)] // Spotify may not send the publisher
 pub fn draw_search_results<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
 where
   B: Backend,
@@ -388,8 +396,9 @@ where
       .clone()
       .and_then(|context| {
         context.item.and_then(|item| match item {
-          PlayingItem::Track(track) => track.id,
-          PlayingItem::Episode(episode) => Some(episode.id),
+          PlayableItem::Track(track) => track.id.map(|id| id.id().to_string()),
+          PlayableItem::Episode(episode) => Some(episode.id.id().to_string()),
+          PlayableItem::Unknown(_) => None,
         })
       })
       .unwrap_or_else(|| "".to_string());
@@ -400,11 +409,11 @@ where
         .iter()
         .map(|item| {
           let mut song_name = "".to_string();
-          let id = item.clone().id.unwrap_or_else(|| "".to_string());
+          let id = get_track_id(&item.id);
           if currently_playing_id == id {
             song_name += "▶ "
           }
-          if app.liked_song_ids_set.contains(&id) {
+          if app.liked_song_ids_set.contains(id.as_str()) {
             song_name += &app.user_config.padded_liked_icon();
           }
 
@@ -572,7 +581,7 @@ where
     .artists
     .iter()
     .map(|item| TableItem {
-      id: item.id.clone(),
+      id: item.id.id().to_string(),
       format: vec![item.name.to_owned()],
     })
     .collect::<Vec<TableItem>>();
@@ -588,6 +597,7 @@ where
   )
 }
 
+#[allow(deprecated)] // Spotify may not send the publisher
 pub fn draw_podcast_table<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
 where
   B: Backend,
@@ -620,7 +630,7 @@ where
       .items
       .iter()
       .map(|show_page| TableItem {
-        id: show_page.show.id.to_owned(),
+        id: show_page.show.id.id().to_string(),
         format: vec![
           show_page.show.name.to_owned(),
           show_page.show.publisher.to_owned(),
@@ -692,13 +702,13 @@ where
             .items
             .iter()
             .map(|item| TableItem {
-              id: item.id.clone().unwrap_or_else(|| "".to_string()),
+              id: get_track_id(&item.id),
               format: vec![
                 "".to_string(),
                 item.track_number.to_string(),
                 item.name.to_owned(),
                 create_artist_string(&item.artists),
-                millis_to_minutes(u128::from(item.duration_ms)),
+                millis_to_minutes(item.duration.num_milliseconds() as u128),
               ],
             })
             .collect::<Vec<TableItem>>(),
@@ -718,13 +728,13 @@ where
           .items
           .iter()
           .map(|item| TableItem {
-            id: item.id.clone().unwrap_or_else(|| "".to_string()),
+            id: get_track_id(&item.id),
             format: vec![
               "".to_string(),
               item.track_number.to_string(),
               item.name.to_owned(),
               create_artist_string(&item.artists),
-              millis_to_minutes(u128::from(item.duration_ms)),
+              millis_to_minutes(item.duration.num_milliseconds() as u128),
             ],
           })
           .collect::<Vec<TableItem>>(),
@@ -798,13 +808,13 @@ where
     .tracks
     .iter()
     .map(|item| TableItem {
-      id: item.id.clone().unwrap_or_else(|| "".to_string()),
+      id: get_track_id(&item.id),
       format: vec![
         "".to_string(),
         item.name.to_owned(),
         create_artist_string(&item.artists),
         item.album.name.to_owned(),
-        millis_to_minutes(u128::from(item.duration_ms)),
+        millis_to_minutes(item.duration.num_milliseconds() as u128),
       ],
     })
     .collect::<Vec<TableItem>>();
@@ -877,13 +887,13 @@ where
     .tracks
     .iter()
     .map(|item| TableItem {
-      id: item.id.clone().unwrap_or_else(|| "".to_string()),
+      id: get_track_id(&item.id),
       format: vec![
         "".to_string(),
         item.name.to_owned(),
         create_artist_string(&item.artists),
         item.album.name.to_owned(),
-        millis_to_minutes(u128::from(item.duration_ms)),
+        millis_to_minutes(item.duration.num_milliseconds() as u128),
       ],
     })
     .collect::<Vec<TableItem>>();
@@ -967,7 +977,10 @@ where
         current_playback_context.device.name,
         shuffle_text,
         repeat_text,
-        current_playback_context.device.volume_percent
+        current_playback_context
+          .device
+          .volume_percent
+          .unwrap_or_default()
       );
 
       let current_route = app.get_current_route();
@@ -987,27 +1000,29 @@ where
       f.render_widget(title_block, layout_chunk);
 
       let (item_id, name, duration_ms) = match track_item {
-        PlayingItem::Track(track) => (
-          track.id.to_owned().unwrap_or_else(|| "".to_string()),
+        PlayableItem::Track(track) => (
+          get_track_id(&track.id),
           track.name.to_owned(),
-          track.duration_ms,
+          track.duration.num_milliseconds() as u32,
         ),
-        PlayingItem::Episode(episode) => (
-          episode.id.to_owned(),
+        PlayableItem::Episode(episode) => (
+          episode.id.id().to_string(),
           episode.name.to_owned(),
-          episode.duration_ms,
+          episode.duration.num_milliseconds() as u32,
         ),
+        PlayableItem::Unknown(_) => return,
       };
 
-      let track_name = if app.liked_song_ids_set.contains(&item_id) {
+      let track_name = if app.liked_song_ids_set.contains(item_id.as_str()) {
         format!("{}{}", &app.user_config.padded_liked_icon(), name)
       } else {
         name
       };
 
       let play_bar_text = match track_item {
-        PlayingItem::Track(track) => create_artist_string(&track.artists),
-        PlayingItem::Episode(episode) => format!("{} - {}", episode.name, episode.show.name),
+        PlayableItem::Track(track) => create_artist_string(&track.artists),
+        PlayableItem::Episode(episode) => format!("{} - {}", episode.name, episode.show.name),
+        PlayableItem::Unknown(_) => return,
       };
 
       let lines = Text::from(Span::styled(
@@ -1203,12 +1218,12 @@ where
         let mut name = String::new();
         if let Some(context) = &app.current_playback_context {
           let track_id = match &context.item {
-            Some(PlayingItem::Track(track)) => track.id.to_owned(),
-            Some(PlayingItem::Episode(episode)) => Some(episode.id.to_owned()),
+            Some(PlayableItem::Track(track)) => track.id.as_ref().map(|id| id.id()),
+            Some(PlayableItem::Episode(episode)) => Some(episode.id.id()),
             _ => None,
           };
 
-          if track_id == top_track.id {
+          if track_id == top_track.id.as_ref().map(|id| id.id()) {
             name.push_str("▶ ");
           }
         };
@@ -1317,11 +1332,10 @@ where
 
   let items = match &app.devices {
     Some(items) => {
-      if items.devices.is_empty() {
+      if items.is_empty() {
         vec![ListItem::new(no_device_message)]
       } else {
         items
-          .devices
           .iter()
           .map(|device| ListItem::new(Span::raw(&device.name)))
           .collect()
@@ -1390,7 +1404,7 @@ where
       .items
       .iter()
       .map(|album_page| TableItem {
-        id: album_page.album.id.to_owned(),
+        id: album_page.album.id.id().to_string(),
         format: vec![
           format!(
             "{}{}",
@@ -1415,6 +1429,7 @@ where
   };
 }
 
+#[allow(deprecated)] // Spotify may not send the publisher
 pub fn draw_show_episodes<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
 where
   B: Backend,
@@ -1461,7 +1476,7 @@ where
         let (played_str, time_str) = match episode.resume_point {
           Some(ResumePoint {
             fully_played,
-            resume_position_ms,
+            resume_position,
           }) => (
             if fully_played {
               " ✔".to_owned()
@@ -1470,17 +1485,17 @@ where
             },
             format!(
               "{} / {}",
-              millis_to_minutes(u128::from(resume_position_ms)),
-              millis_to_minutes(u128::from(episode.duration_ms))
+              millis_to_minutes(resume_position.num_milliseconds() as u128),
+              millis_to_minutes(episode.duration.num_milliseconds() as u128)
             ),
           ),
           None => (
             "".to_owned(),
-            millis_to_minutes(u128::from(episode.duration_ms)),
+            millis_to_minutes(episode.duration.num_milliseconds() as u128),
           ),
         };
         TableItem {
-          id: episode.id.to_owned(),
+          id: episode.id.id().to_string(),
           format: vec![
             played_str,
             episode.release_date.to_owned(),
@@ -1544,7 +1559,7 @@ where
       .items
       .iter()
       .map(|playlist| TableItem {
-        id: playlist.id.to_owned(),
+        id: playlist.id.id().to_string(),
         format: vec![playlist.name.to_owned()],
       })
       .collect::<Vec<TableItem>>();
@@ -1612,12 +1627,12 @@ where
       .items
       .iter()
       .map(|item| TableItem {
-        id: item.track.id.clone().unwrap_or_else(|| "".to_string()),
+        id: get_track_id(&item.track.id),
         format: vec![
           "".to_string(),
           item.track.name.to_owned(),
           create_artist_string(&item.track.artists),
-          millis_to_minutes(u128::from(item.track.duration_ms)),
+          millis_to_minutes(item.track.duration.num_milliseconds() as u128),
         ],
       })
       .collect::<Vec<TableItem>>();
@@ -1765,10 +1780,15 @@ fn draw_table<B>(
 
   let track_playing_index = app.current_playback_context.to_owned().and_then(|ctx| {
     ctx.item.and_then(|item| match item {
-      PlayingItem::Track(track) => items
-        .iter()
-        .position(|item| track.id.to_owned().map(|id| id == item.id).unwrap_or(false)),
-      PlayingItem::Episode(episode) => items.iter().position(|item| episode.id == item.id),
+      PlayableItem::Track(track) => items.iter().position(|item| {
+        track
+          .id
+          .as_ref()
+          .map(|id| id.id() == item.id)
+          .unwrap_or(false)
+      }),
+      PlayableItem::Episode(episode) => items.iter().position(|item| episode.id.id() == item.id),
+      PlayableItem::Unknown(_) => None,
     })
   });
 
