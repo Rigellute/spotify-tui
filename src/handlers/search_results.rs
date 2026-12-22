@@ -7,6 +7,7 @@ use super::{
 };
 use crate::event::Key;
 use crate::network::IoEvent;
+use rspotify::model::idtypes::{ArtistId, Id, TrackId};
 
 fn handle_down_press_on_selected_block(app: &mut App) {
   // Start selecting within the selected block
@@ -270,8 +271,9 @@ fn handle_add_item_to_queue(app: &mut App) {
         &app.search_results.tracks,
       ) {
         if let Some(track) = tracks.items.get(index) {
-          let uri = track.uri.clone();
-          app.dispatch(IoEvent::AddItemToQueue(uri));
+          if let Some(id) = track.id.clone() {
+            app.dispatch(IoEvent::AddItemToQueue(id.into()));
+          }
         }
       }
     }
@@ -302,8 +304,8 @@ fn handle_enter_event_on_selected_block(app: &mut App) {
       let track_uris = tracks.map(|tracks| {
         tracks
           .items
-          .into_iter()
-          .map(|track| track.uri)
+          .iter()
+          .filter_map(|track| track.id.as_ref().map(|id| id.uri()))
           .collect::<Vec<String>>()
       });
       app.dispatch(IoEvent::StartPlayback(None, track_uris, index));
@@ -389,8 +391,8 @@ fn handle_recommended_tracks(app: &mut App) {
       if let Some(index) = &app.search_results.selected_tracks_index {
         if let Some(result) = app.search_results.tracks.clone() {
           if let Some(track) = result.items.get(index.to_owned()) {
-            let track_id_list: Option<Vec<String>> =
-              track.id.as_ref().map(|id| vec![id.to_string()]);
+            let track_id_list: Option<Vec<TrackId<'static>>> =
+              track.id.as_ref().map(|id| vec![id.clone()]);
 
             app.recommendations_context = Some(RecommendationsContext::Song);
             app.recommendations_seed = track.name.clone();
@@ -403,7 +405,7 @@ fn handle_recommended_tracks(app: &mut App) {
       if let Some(index) = &app.search_results.selected_artists_index {
         if let Some(result) = app.search_results.artists.clone() {
           if let Some(artist) = result.items.get(index.to_owned()) {
-            let artist_id_list: Option<Vec<String>> = Some(vec![artist.id.clone()]);
+            let artist_id_list: Option<Vec<ArtistId<'static>>> = Some(vec![artist.id.clone()]);
             app.recommendations_context = Some(RecommendationsContext::Artist);
             app.recommendations_seed = artist.name.clone();
             app.get_recommendations_for_seed(artist_id_list, None, None);

@@ -1,5 +1,9 @@
 use super::{super::app::App, common_key_events};
-use crate::{app::RecommendationsContext, event::Key, network::IoEvent};
+use crate::{
+  app::RecommendationsContext,
+  event::Key,
+  network::{get_playable_uris, IoEvent},
+};
 
 pub fn handler(key: Key, app: &mut App) {
   match key {
@@ -44,24 +48,22 @@ pub fn handler(key: Key, app: &mut App) {
       if let Some(recently_played_result) = &app.recently_played.result.clone() {
         if let Some(selected_track) = recently_played_result.items.get(app.recently_played.index) {
           if let Some(track_id) = &selected_track.track.id {
-            app.dispatch(IoEvent::ToggleSaveTrack(track_id.to_string()));
+            app.dispatch(IoEvent::ToggleSaveTrack(track_id.clone()));
           };
         };
       };
     }
     Key::Enter => {
       if let Some(recently_played_result) = &app.recently_played.result.clone() {
-        let track_uris: Vec<String> = recently_played_result
-          .items
-          .iter()
-          .map(|item| item.track.uri.to_owned())
-          .collect();
+        let (track_uris, offset) = get_playable_uris(
+          recently_played_result
+            .items
+            .iter()
+            .map(|item| &item.track.id),
+          app.recently_played.index,
+        );
 
-        app.dispatch(IoEvent::StartPlayback(
-          None,
-          Some(track_uris),
-          Some(app.recently_played.index),
-        ));
+        app.dispatch(IoEvent::StartPlayback(None, Some(track_uris), Some(offset)));
       };
     }
     Key::Char('r') => {
@@ -73,7 +75,7 @@ pub fn handler(key: Key, app: &mut App) {
           if let Some(id) = &item.track.id {
             app.recommendations_context = Some(RecommendationsContext::Song);
             app.recommendations_seed = item.track.name.clone();
-            app.get_recommendations_for_track_id(id.to_string());
+            app.get_recommendations_for_track_id(id.clone());
           }
         }
       }
@@ -81,7 +83,9 @@ pub fn handler(key: Key, app: &mut App) {
     _ if key == app.user_config.keys.add_item_to_queue => {
       if let Some(recently_played_result) = &app.recently_played.result.clone() {
         if let Some(history) = recently_played_result.items.get(app.recently_played.index) {
-          app.dispatch(IoEvent::AddItemToQueue(history.track.uri.clone()))
+          if let Some(id) = history.track.id.clone() {
+            app.dispatch(IoEvent::AddItemToQueue(id.into()))
+          }
         }
       };
     }

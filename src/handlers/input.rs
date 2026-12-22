@@ -3,6 +3,8 @@ extern crate unicode_width;
 use super::super::app::{ActiveBlock, App, RouteId};
 use crate::event::Key;
 use crate::network::IoEvent;
+use anyhow::anyhow;
+use rspotify::model::idtypes::{AlbumId, ArtistId, PlaylistId, ShowId, TrackId};
 use std::convert::TryInto;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -130,32 +132,49 @@ fn spotify_resource_id(base: &str, uri: &str, sep: &str, resource_type: &str) ->
 fn attempt_process_uri(app: &mut App, input: &str, base: &str, sep: &str) -> bool {
   let (album_id, matched) = spotify_resource_id(base, input, sep, "album");
   if matched {
-    app.dispatch(IoEvent::GetAlbum(album_id));
+    match AlbumId::from_id(album_id) {
+      Ok(album_id) => app.dispatch(IoEvent::GetAlbum(album_id)),
+      Err(e) => app.handle_error(anyhow!(e)),
+    }
     return true;
   }
 
   let (artist_id, matched) = spotify_resource_id(base, input, sep, "artist");
   if matched {
-    app.get_artist(artist_id, "".to_string());
-    app.push_navigation_stack(RouteId::Artist, ActiveBlock::ArtistBlock);
+    match ArtistId::from_id(artist_id) {
+      Ok(artist_id) => {
+        app.get_artist(artist_id, "".to_string());
+        app.push_navigation_stack(RouteId::Artist, ActiveBlock::ArtistBlock);
+      }
+      Err(e) => app.handle_error(anyhow!(e)),
+    }
     return true;
   }
 
   let (track_id, matched) = spotify_resource_id(base, input, sep, "track");
   if matched {
-    app.dispatch(IoEvent::GetAlbumForTrack(track_id));
+    match TrackId::from_id(track_id) {
+      Ok(track_id) => app.dispatch(IoEvent::GetAlbumForTrack(track_id)),
+      Err(e) => app.handle_error(anyhow!(e)),
+    }
     return true;
   }
 
   let (playlist_id, matched) = spotify_resource_id(base, input, sep, "playlist");
   if matched {
-    app.dispatch(IoEvent::GetPlaylistTracks(playlist_id, 0));
+    match PlaylistId::from_id(playlist_id) {
+      Ok(playlist_id) => app.dispatch(IoEvent::GetPlaylistTracks(playlist_id, 0)),
+      Err(e) => app.handle_error(anyhow!(e)),
+    }
     return true;
   }
 
   let (show_id, matched) = spotify_resource_id(base, input, sep, "show");
   if matched {
-    app.dispatch(IoEvent::GetShow(show_id));
+    match ShowId::from_id(show_id) {
+      Ok(show_id) => app.dispatch(IoEvent::GetShow(show_id)),
+      Err(e) => app.handle_error(anyhow!(e)),
+    }
     return true;
   }
 

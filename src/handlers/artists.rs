@@ -4,6 +4,7 @@ use crate::{
   event::Key,
   network::IoEvent,
 };
+use rspotify::model::idtypes::{ArtistId, Id};
 
 pub fn handler(key: Key, app: &mut App) {
   match key {
@@ -53,11 +54,7 @@ pub fn handler(key: Key, app: &mut App) {
       let artists = app.artists.to_owned();
       let artist = artists.get(app.artists_list_index);
       if let Some(artist) = artist {
-        app.dispatch(IoEvent::StartPlayback(
-          Some(artist.uri.to_owned()),
-          None,
-          None,
-        ));
+        app.dispatch(IoEvent::StartPlayback(Some(artist.id.uri()), None, None));
       }
     }
     Key::Char('r') => {
@@ -65,7 +62,7 @@ pub fn handler(key: Key, app: &mut App) {
       let artist = artists.get(app.artists_list_index);
       if let Some(artist) = artist {
         let artist_name = artist.name.clone();
-        let artist_id_list: Option<Vec<String>> = Some(vec![artist.id.clone()]);
+        let artist_id_list: Option<Vec<ArtistId<'static>>> = Some(vec![artist.id.clone()]);
 
         app.recommendations_context = Some(RecommendationsContext::Artist);
         app.recommendations_seed = artist_name;

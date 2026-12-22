@@ -26,9 +26,8 @@ pub async fn handle_matches(
 
   let devices_list = match &cli.net.app.lock().await.devices {
     Some(p) => p
-      .devices
       .iter()
-      .map(|d| d.id.clone())
+      .filter_map(|d| d.id.clone())
       .collect::<Vec<String>>(),
     None => Vec::new(),
   };

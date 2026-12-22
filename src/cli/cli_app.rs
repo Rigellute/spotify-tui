@@ -5,7 +5,14 @@ use super::util::{Flag, Format, FormatType, JumpDirection, Type};
 
 use anyhow::{anyhow, Result};
 use rand::{thread_rng, Rng};
-use rspotify::model::{context::CurrentlyPlaybackContext, PlayingItem};
+use rspotify::{
+  clients::BaseClient,
+  model::{
+    context::CurrentPlaybackContext,
+    idtypes::{Id, PlaylistId, TrackId},
+    PlayableItem,
+  },
+};
 
 pub struct CliApp<'a> {
   pub net: Network<'a>,
@@ -21,13 +28,11 @@ impl<'a> CliApp<'a> {
     Self { net, config }
   }
 
-  async fn is_a_saved_track(&mut self, id: &str) -> bool {
+  async fn is_a_saved_track(&mut self, id: &TrackId<'static>) -> bool {
     // Update the liked_song_ids_set
     self
       .net
-      .handle_network_event(IoEvent::CurrentUserSavedTracksContains(
-        vec![id.to_string()],
-      ))
+      .handle_network_event(IoEvent::CurrentUserSavedTracksContains(vec![id.clone()]))
       .await;
     self.net.app.lock().await.liked_song_ids_set.contains(id)
   }
@@ -62,18 +67,18 @@ impl<'a> CliApp<'a> {
   // Basically copy-pasted the 'copy_song_url' function
   pub async fn share_track_or_episode(&mut self) -> Result<String> {
     let app = self.net.app.lock().await;
-    if let Some(CurrentlyPlaybackContext {
+    if let Some(CurrentPlaybackContext {
       item: Some(item), ..
     }) = &app.current_playback_context
     {
       match item {
-        PlayingItem::Track(track) => Ok(format!(
+        PlayableItem::Track(track) => Ok(format!(
           "https://open.spotify.com/track/{}",
-          track.id.to_owned().unwrap_or_default()
+          track.id.as_ref().map(|id| id.id()).unwrap_or_default()
         )),
-        PlayingItem::Episode(episode) => Ok(format!(
+        PlayableItem::Episode(episode) => Ok(format!(
           "https://open.spotify.com/episode/{}",
-          episode.id.to_owned()
+          episode.id.id()
         )),
       }
     } else {
@@ -87,18 +92,23 @@ impl<'a> CliApp<'a> {
   // Basically copy-pasted the 'copy_album_url' function
   pub async fn share_album_or_show(&mut self) -> Result<String> {
     let app = self.net.app.lock().await;
-    if let Some(CurrentlyPlaybackContext {
+    if let Some(CurrentPlaybackContext {
       item: Some(item), ..
     }) = &app.current_playback_context
     {
       match item {
-        PlayingItem::Track(track) => Ok(format!(
+        PlayableItem::Track(track) => Ok(format!(
           "https://open.spotify.com/album/{}",
-          track.album.id.to_owned().unwrap_or_default()
+          track
+            .album
+            .id
+            .as_ref()
+            .map(|id| id.id())
+            .unwrap_or_default()
         )),
-        PlayingItem::Episode(episode) => Ok(format!(
+        PlayableItem::Episode(episode) => Ok(format!(
           "https://open.spotify.com/show/{}",
-          episode.show.id.to_owned()
+          episode.show.id.id()
         )),
       }
     } else {
@@ -114,14 +124,18 @@ impl<'a> CliApp<'a> {
     let mut app = self.net.app.lock().await;
     let mut device_index = 0;
     if let Some(dp) = &app.devices {
-      for (i, d) in dp.devices.iter().enumerate() {
+      for (i, d) in dp.iter().enumerate() {
         if d.name == name {
           device_index = i;
           // Save the id of the device
+          let device_id = d
+            .id
+            .clone()
+            .ok_or_else(|| anyhow!("device '{}' has no id", d.name))?;
           self
             .net
             .client_config
-            .set_device_id(d.id.clone())
+            .set_device_id(device_id)
             .map_err(|_e| anyhow!("failed to use device with name '{}'", d.name))?;
         }
       }
@@ -182,14 +196,13 @@ impl<'a> CliApp<'a> {
       Type::Device => {
         if let Some(devices) = &self.net.app.lock().await.devices {
           devices
-            .devices
             .iter()
             .map(|d| {
               self.format_output(
                 format.to_string(),
                 vec![
                   Format::Device(d.name.clone()),
-                  Format::Volume(d.volume_percent),
+                  Format::Volume(d.volume_percent.unwrap_or_default()),
                 ],
               )
             })
@@ -254,9 +267,9 @@ impl<'a> CliApp<'a> {
     // Get the device id by name
     let mut id = String::new();
     if let Some(devices) = &self.net.app.lock().await.devices {
-      for d in &devices.devices {
+      for d in devices {
         if d.name == device {
-          id.push_str(d.id.as_str());
+          id.push_str(d.id.as_deref().unwrap_or_default());
           break;
         }
       }
@@ -285,18 +298,21 @@ impl<'a> CliApp<'a> {
         .handle_network_event(IoEvent::GetCurrentPlayback)
         .await;
       let app = self.net.app.lock().await;
-      if let Some(CurrentlyPlaybackContext {
-        progress_ms: Some(ms),
+      if let Some(CurrentPlaybackContext {
+        progress: Some(progress),
         item: Some(item),
         ..
       }) = &app.current_playback_context
       {
         let duration = match item {
-          PlayingItem::Track(track) => track.duration_ms,
-          PlayingItem::Episode(episode) => episode.duration_ms,
+          PlayableItem::Track(track) => track.duration,
+          PlayableItem::Episode(episode) => episode.duration,
         };
 
-        (*ms as u32, duration)
+        (
+          progress.num_milliseconds() as u32,
+          duration.num_milliseconds() as u32,
+        )
       } else {
         return Err(anyhow!("no context available"));
       }
@@ -350,8 +366,8 @@ impl<'a> CliApp<'a> {
         // Get the id of the current song
         let id = match c.item {
           Some(i) => match i {
-            PlayingItem::Track(t) => t.id.ok_or_else(|| anyhow!("item has no id")),
-            PlayingItem::Episode(_) => Err(anyhow!("saving episodes not yet implemented")),
+            PlayableItem::Track(t) => t.id.ok_or_else(|| anyhow!("item has no id")),
+            PlayableItem::Episode(_) => Err(anyhow!("saving episodes not yet implemented")),
           },
           None => Err(anyhow!("no item playing")),
         }?;
@@ -413,23 +429,32 @@ impl<'a> CliApp<'a> {
     let playing_item = context.item.ok_or_else(|| anyhow!("no track playing"))?;
 
     let mut hs = match playing_item {
-      PlayingItem::Track(track) => {
-        let id = track.id.clone().unwrap_or_default();
+      PlayableItem::Track(track) => {
         let mut hs = Format::from_type(FormatType::Track(Box::new(track.clone())));
-        if let Some(ms) = context.progress_ms {
-          hs.push(Format::Position((ms, track.duration_ms)))
+        if let Some(progress) = context.progress {
+          hs.push(Format::Position((
+            progress.num_milliseconds() as u32,
+            track.duration.num_milliseconds() as u32,
+          )))
         }
+        let is_saved = match &track.id {
+          Some(id) => self.is_a_saved_track(id).await,
+          None => false,
+        };
         hs.push(Format::Flags((
           context.repeat_state,
           context.shuffle_state,
-          self.is_a_saved_track(&id).await,
+          is_saved,
         )));
         hs
       }
-      PlayingItem::Episode(episode) => {
+      PlayableItem::Episode(episode) => {
         let mut hs = Format::from_type(FormatType::Episode(Box::new(episode.clone())));
-        if let Some(ms) = context.progress_ms {
-          hs.push(Format::Position((ms, episode.duration_ms)))
+        if let Some(progress) = context.progress {
+          hs.push(Format::Position((
+            progress.num_milliseconds() as u32,
+            episode.duration.num_milliseconds() as u32,
+          )))
         }
         hs.push(Format::Flags((
           context.repeat_state,
@@ -441,7 +466,9 @@ impl<'a> CliApp<'a> {
     };
 
     hs.push(Format::Device(context.device.name));
-    hs.push(Format::Volume(context.device.volume_percent));
+    hs.push(Format::Volume(
+      context.device.volume_percent.unwrap_or_default(),
+    ));
     hs.push(Format::Playing(context.is_playing));
 
     Ok(self.format_output(format, hs))
@@ -453,7 +480,14 @@ impl<'a> CliApp<'a> {
       // Only works with playlists for now
       if uri.contains("spotify:playlist:") {
         let id = uri.split(':').last().unwrap();
-        match self.net.spotify.playlist(id, None, None).await {
+        let playlist_id = match PlaylistId::from_id(id) {
+          Ok(playlist_id) => playlist_id,
+          Err(e) => {
+            self.net.app.lock().await.handle_error(anyhow!(e));
+            return;
+          }
+        };
+        match self.net.spotify.playlist(playlist_id, None, None).await {
           Ok(p) => {
             let num = p.tracks.total;
             Some(thread_rng().gen_range(0..num) as usize)
@@ -477,10 +511,15 @@ impl<'a> CliApp<'a> {
 
     if uri.contains("spotify:track:") {
       if queue {
-        self
-          .net
-          .handle_network_event(IoEvent::AddItemToQueue(uri))
-          .await;
+        match TrackId::from_uri(&uri) {
+          Ok(track_id) => {
+            self
+              .net
+              .handle_network_event(IoEvent::AddItemToQueue(track_id.into_static().into()))
+              .await;
+          }
+          Err(e) => self.net.app.lock().await.handle_error(anyhow!(e)),
+        }
       } else {
         self
           .net
@@ -512,7 +551,12 @@ impl<'a> CliApp<'a> {
       match item {
         Type::Track => {
           if let Some(r) = &results.tracks {
-            r.items[0].uri.clone()
+            let track = &r.items[0];
+            if let Some(id) = &track.id {
+              id.uri()
+            } else {
+              return Err(anyhow!("track {} has no uri", track.name));
+            }
           } else {
             return Err(anyhow!("no tracks with name '{}'", name));
           }
@@ -520,8 +564,8 @@ impl<'a> CliApp<'a> {
         Type::Album => {
           if let Some(r) = &results.albums {
             let album = &r.items[0];
-            if let Some(uri) = &album.uri {
-              uri.clone()
+            if let Some(id) = &album.id {
+              id.uri()
             } else {
               return Err(anyhow!("album {} has no uri", album.name));
             }
@@ -531,14 +575,14 @@ impl<'a> CliApp<'a> {
         }
         Type::Artist => {
           if let Some(r) = &results.artists {
-            r.items[0].uri.clone()
+            r.items[0].id.uri()
           } else {
             return Err(anyhow!("no artists with name '{}'", name));
           }
         }
         Type::Show => {
           if let Some(r) = &results.shows {
-            r.items[0].uri.clone()
+            r.items[0].id.uri()
           } else {
             return Err(anyhow!("no shows with name '{}'", name));
           }
@@ -547,7 +591,7 @@ impl<'a> CliApp<'a> {
           if let Some(r) = &results.playlists {
             let p = &r.items[0];
             // For a random song, create a random offset
-            p.uri.clone()
+            p.id.uri()
           } else {
             return Err(anyhow!("no playlists with name '{}'", name));
           }

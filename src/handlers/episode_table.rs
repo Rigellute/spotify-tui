@@ -5,6 +5,7 @@ use super::{
 use crate::app::ActiveBlock;
 use crate::event::Key;
 use crate::network::IoEvent;
+use rspotify::model::idtypes::Id;
 
 pub fn handler(key: Key, app: &mut App) {
   match key {
@@ -69,7 +70,7 @@ fn on_enter(app: &mut App) {
     let episode_uris = episodes
       .items
       .iter()
-      .map(|episode| episode.uri.to_owned())
+      .map(|episode| episode.id.uri())
       .collect::<Vec<String>>();
     app.dispatch(IoEvent::StartPlayback(
       None,

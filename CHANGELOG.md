@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Fix confirmation dialog handling on playlist delete [#910](https://github.com/Rigellute/spotify-tui/pull/910)
+- Update `rspotify` from 0.10.0 to 0.13.3 and `tokio` from 0.2 to 1, the token cache of older releases is still read
 
 ### Added
 

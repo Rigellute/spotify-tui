@@ -1,9 +1,13 @@
+
 mod app;
+mod auth;
 mod banner;
 mod cli;
 mod config;
 mod event;
 mod handlers;
+#[cfg(test)]
+mod mock_api;
 mod network;
 mod redirect_uri;
 mod ui;
@@ -13,6 +17,7 @@ use crate::app::RouteId;
 use crate::event::Key;
 use anyhow::{anyhow, Result};
 use app::{ActiveBlock, App};
+use auth::{get_cached_token, process_token, request_token};
 use backtrace::Backtrace;
 use banner::BANNER;
 use clap::{App as ClapApp, Arg, Shell};
@@ -27,16 +32,13 @@ use crossterm::{
   },
   ExecutableCommand,
 };
-use network::{get_spotify, IoEvent, Network};
+use network::{get_token_expiry, IoEvent, Network};
 use redirect_uri::redirect_uri_web_server;
-use rspotify::{
-  oauth2::{SpotifyOAuth, TokenInfo},
-  util::{process_token, request_token},
-};
+use rspotify::{AuthCodeSpotify, Config, Credentials, OAuth, Token};
 use std::{
   cmp::{max, min},
   io::{self, stdout},
-  panic::{self, PanicInfo},
+  panic::{self, PanicHookInfo},
   path::PathBuf,
   sync::Arc,
   time::SystemTime,
@@ -66,23 +68,24 @@ const SCOPES: [&str; 14] = [
 ];
 
 /// get token automatically with local webserver
-pub async fn get_token_auto(spotify_oauth: &mut SpotifyOAuth, port: u16) -> Option<TokenInfo> {
-  match spotify_oauth.get_cached_token().await {
-    Some(token_info) => Some(token_info),
-    None => match redirect_uri_web_server(spotify_oauth, port) {
-      Ok(mut url) => process_token(spotify_oauth, &mut url).await,
+pub async fn get_token_auto(spotify: &AuthCodeSpotify, port: u16) -> Result<Option<Token>> {
+  let token = match get_cached_token(spotify).await? {
+    Some(token) => Some(token),
+    None => match redirect_uri_web_server(spotify, port) {
+      Ok(url) => process_token(spotify, &url).await,
       Err(()) => {
         println!("Starting webserver failed. Continuing with manual authentication");
-        request_token(spotify_oauth);
+        request_token(spotify);
         println!("Enter the URL you were redirected to: ");
         let mut input = String::new();
         match io::stdin().read_line(&mut input) {
-          Ok(_) => process_token(spotify_oauth, &mut input).await,
+          Ok(_) => process_token(spotify, &input).await,
           Err(_) => None,
         }
       }
     },
-  }
+  };
+  Ok(token)
 }
 
 fn close_application() -> Result<()> {
@@ -92,7 +95,7 @@ fn close_application() -> Result<()> {
   Ok(())
 }
 
-fn panic_hook(info: &PanicInfo<'_>) {
+fn panic_hook(info: &PanicHookInfo<'_>) {
   if cfg!(debug_assertions) {
     let location = info.location().unwrap();
 
@@ -209,20 +212,25 @@ of the app. Beware that this comes at a CPU cost!",
   let config_paths = client_config.get_or_build_paths()?;
 
   // Start authorization with spotify
-  let mut oauth = SpotifyOAuth::default()
-    .client_id(&client_config.client_id)
-    .client_secret(&client_config.client_secret)
-    .redirect_uri(&client_config.get_redirect_uri())
-    .cache_path(config_paths.token_cache_path)
-    .scope(&SCOPES.join(" "))
-    .build();
+  let credentials = Credentials::new(&client_config.client_id, &client_config.client_secret);
+  let oauth = OAuth {
+    redirect_uri: client_config.get_redirect_uri(),
+    scopes: SCOPES.iter().map(|scope| scope.to_string()).collect(),
+    ..Default::default()
+  };
+  let config = Config {
+    cache_path: config_paths.token_cache_path,
+    token_cached: true,
+    ..Default::default()
+  };
+  let spotify = AuthCodeSpotify::with_config(credentials, oauth, config);
 
   let config_port = client_config.get_port();
-  match get_token_auto(&mut oauth, config_port).await {
-    Some(token_info) => {
+  match get_token_auto(&spotify, config_port).await? {
+    Some(token) => {
       let (sync_io_tx, sync_io_rx) = std::sync::mpsc::channel::<IoEvent>();
 
-      let (spotify, token_expiry) = get_spotify(token_info);
+      let token_expiry = get_token_expiry(&token);
 
       // Initialise app state
       let app = Arc::new(Mutex::new(App::new(
@@ -235,7 +243,7 @@ of the app. Beware that this comes at a CPU cost!",
       if let Some(cmd) = matches.subcommand_name() {
         // Save, because we checked if the subcommand is present at runtime
         let m = matches.subcommand_matches(cmd).unwrap();
-        let network = Network::new(oauth, spotify, client_config, &app);
+        let network = Network::new(spotify, client_config, &app);
         println!(
           "{}",
           cli::handle_matches(m, cmd.to_string(), network, user_config).await?
@@ -244,7 +252,7 @@ of the app. Beware that this comes at a CPU cost!",
       } else {
         let cloned_app = Arc::clone(&app);
         std::thread::spawn(move || {
-          let mut network = Network::new(oauth, spotify, client_config, &app);
+          let mut network = Network::new(spotify, client_config, &app);
           start_tokio(sync_io_rx, &mut network);
         });
         // The UI must run in the "main" thread
